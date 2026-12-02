@@ -1,12 +1,12 @@
 // Configuration object for the game
 const config = {
     type: Phaser.AUTO,
-    width: 1250,
+    width: 1200,
     height: 600,
     physics: {
         default: 'arcade',
         arcade: {
-            gravity: { y: 0 }, // Gravity pulling down
+            gravity: { y: 0 }, // No gravity in the game, only linear motion
             debug: false
         }
     },
@@ -114,7 +114,7 @@ class trap extends CircleEntity {
     }
 }
 
-class Target extends CircleEntity {
+class target extends CircleEntity {
     constructor(x, y, size) {
         super(x, y, size, 0x33aa55, 'TARGET');
     }
