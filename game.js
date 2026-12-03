@@ -1,7 +1,7 @@
 const config = {
     type: Phaser.AUTO,
-    width: 1000,
-    height: 650,
+    width: 1100,
+    height: 660,
     backgroundColor: '#FFFFFF',
     physics: {
         default: 'arcade',
