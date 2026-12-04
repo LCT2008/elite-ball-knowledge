@@ -1,8 +1,16 @@
+const BEST_SCORE_KEY = 'ballGamePersonalBest';
+
 const config = {
     type: Phaser.AUTO,
     width: 1100,
     height: 660,
     backgroundColor: '#FFFFFF',
+    input: {
+        mouse: {
+            target: window,
+        },
+        windowEvents: false
+    },
     physics: {
         default: 'arcade',
         arcade: {
@@ -63,8 +71,8 @@ class target extends Phaser.Physics.Arcade.Image {
         scene.add.existing(this);
         scene.physics.add.existing(this);
 
-        this.setDisplaySize(size * 6, size * 6);
-        this.box = scene.add.rectangle(x, y, size * 6 + 24, size * 6 + 24, 0x3399ff, 0.15);
+        this.setDisplaySize(size * 5.5, size * 5.5);
+        this.box = scene.add.circle(x, y, (size * 6 + 48)/2, 0x3399ff, 0.15);
         this.setCollideWorldBounds(false);
         this.setImmovable(true);
 
@@ -106,16 +114,16 @@ class DragController {
         this.aiming = false;
         this.launched = false;
         this.guide = scene.add.graphics().setDepth(10);
+        this.scene = scene;
+        this.windowMoveHandler = this.handleWindowMouseMove.bind(this);
+        this.windowUpHandler = this.handleWindowMouseUp.bind(this);
+        this.enabled = false;
 
         scene.input.on('pointerdown', this.onPointerDown, this);
-        scene.input.on('pointermove', this.onPointerMove, this);
-        scene.input.on('pointerup', this.onPointerUp, this);
-        scene.input.on('pointerupoutside', this.onPointerUp, this);
     }
-
+    
     onPointerDown(pointer) {
-        if (this.launched ||
-            !this.ball.body.hitTest(pointer.worldX, pointer.worldY)) {
+        if (!this.enabled ||this.launched || !this.ball.body.hitTest(pointer.worldX, pointer.worldY)) {
             return;
         }
         this.anchorX = this.ball.x;
@@ -123,6 +131,8 @@ class DragController {
         this.startPointerX = pointer.worldX;
         this.startPointerY = pointer.worldY;
         this.aiming = true;
+        window.addEventListener('mousemove', this.windowMoveHandler);
+        window.addEventListener('mouseup', this.windowUpHandler);
     }
 
     onPointerMove(pointer) {
@@ -192,6 +202,8 @@ class DragController {
         }
         this.updateAim(pointer);
         this.aiming = false;
+        window.removeEventListener('mousemove', this.windowMoveHandler);
+        window.removeEventListener('mouseup', this.windowUpHandler);
         this.guide.clear();
 
         const pullLength = Math.hypot(this.pullX, this.pullY);
@@ -207,7 +219,37 @@ class DragController {
         this.launched = true;
         this.onLaunch?.();
     }
+
+    prepareForNextLaunch(x, y) {
+        this.ball.body.reset(x, y);
+        this.aiming = false;
+        this.launched = false;
+        this.guide.clear();
+    }
+
+    getWorldPointer(event) {
+        const canvas = this.scene.game.canvas;
+        const rect = canvas.getBoundingClientRect();
+        const x = (event.clientX - rect.left) * this.scene.scale.gameSize.width / rect.width;
+        const y = (event.clientY - rect.top) * this.scene.scale.gameSize.height / rect.height;
+        const point = this.scene.cameras.main.getWorldPoint(x, y);
+        return { worldX: point.x, worldY: point.y };
+    }
+
+    handleWindowMouseMove(event) {
+        if (this.aiming) {
+            this.updateAim(this.getWorldPointer(event));
+        }
+    }
+
+    handleWindowMouseUp(event) {
+        if (!this.aiming) {
+            return;
+        }
+        this.onPointerUp(this.getWorldPointer(event));
+    }
 }
+
 
 function preload() {
     this.load.image('ball', 'assets/ball.png');
@@ -217,15 +259,19 @@ function preload() {
     this.load.audio('collision', 'assets/collision.mp3');
     this.load.audio('barrier_hit', 'assets/barrier.mp3');
     this.load.audio('success', 'assets/bravo.mp3');
+    this.load.audio('lost', 'assets/lost.mp3');
+    this.load.audio('check', 'assets/check.mp3');
+    this.load.audio('background_music', 'assets/background_music.mp3');
 }
 
 function create() {
     this.run = {
         startedAt: null,
-        penaltySeconds: 0,
         reachedTarget: false,
         finished: false,
-        trapLastHitAt: new Map()
+        trapLastHitAt: new Map(),
+        lives: 3,
+        lastTrapHitAt: -Infinity
     };
 
     this.timerText = this.add.text(16, 16, 'Time: 60', {
@@ -234,20 +280,27 @@ function create() {
         color: '#2c2c2c'
     });
 
-    this.resultText = this.add.text(500, 300, '', {
-        fontSize: '32px',
+    this.resultText = this.add.text(550, 300, '', {
+        fontSize: '50px',
         fontFamily: '"Press Start 2P"',
         color: '#2c2c2c',
         align: 'center',
     }).setOrigin(0.5);
 
-    const masterball = new ball(this, 100, 340, 'ball', 16);
+    this.livesText = this.add.text(16, 56, 'Lives: 3', {
+        fontSize: '18px',
+        fontFamily: '"Press Start 2P"',
+        color: '#2c2c2c'
+    });
+
+    const masterball = new ball(this, 100, 340, 'ball', 16).setDepth(5);
     const barrier = new obstacle(this, 600, 100, 'obstacle', 82, 180);
     const check = new target(this, 900, 350, 'target', 16);
     const trapPositions = [
         { x: 320, y: 500 },
         { x: 460, y: 200 },
-        { x: 760, y: 400 }
+        { x: 760, y: 350 },
+        { x: 860, y: 150 },
     ];
 
     for (const {x, y} of trapPositions) {
@@ -271,11 +324,16 @@ function create() {
             const now = this.time.now;
             const lastHitAt = this.run.trapLastHitAt.get(hitbox);
 
-            if (
-                this.run.startedAt !== null && (lastHitAt === undefined || now - lastHitAt >= 500)) {
+            if (this.run.startedAt !== null && !this.run.finished && (lastHitAt === undefined || now - lastHitAt >= 1000)) {
                 this.run.trapLastHitAt.set(hitbox, now);
-                this.run.penaltySeconds += 5;
-                this.sound.play('collision', { volume: 0.5 });
+                this.run.lives -= 1;
+                this.livesText.setText(`Lives: ${this.run.lives}`);
+                playSfx(this, 'collision', { volume: 0.5 });
+
+                if (this.run.lives <= 0) {
+                    const elapsed = (now - this.run.startedAt) / 1000;
+                    endRun(this, false, elapsed);
+                }
             }
         });
     }
@@ -284,15 +342,23 @@ function create() {
         this.sound.play('barrier_hit', { volume: 0.5 });
     });
 
-    this.physics.add.overlap(masterball, check, () => {
-        console.log('Success!');
+    this.dragController = new DragController(this, masterball, () => {
+        if (this.run.startedAt === null) {
+            this.run.startedAt = this.time.now;
+        }
     });
 
-    this.dragController = new DragController(this, masterball, () => {
-        this.run.startedAt = this.time.now;
+    this.physics.add.overlap(masterball, check, () => {
+        if (this.run.finished || this.run.reachedTarget) {
+            return;
+        }
+
+        this.run.reachedTarget = true;
+        playSfx(this, 'check', { volume: 0.5 });
+        this.dragController.prepareForNextLaunch(check.x, check.y);
     });
     
-    this.add.rectangle(100, 340, 100, 100, 0x55aa55, 0.2);
+    this.add.circle(100, 340, 60, 0x55aa55, 0.2);
 
     const homeZone = this.add.zone(100, 340, 100, 100);
     this.physics.add.existing(homeZone, true);
@@ -301,7 +367,7 @@ function create() {
             return;
         }
         this.run.reachedTarget = true;
-});
+    });
 
     this.physics.add.overlap(masterball, homeZone, () => {
         const centerInside = homeZone.body.hitTest(masterball.x, masterball.y);
@@ -310,19 +376,105 @@ function create() {
             return;
         }
 
-        const elapsed = (this.time.now - this.run.startedAt) / 1000 + this.run.penaltySeconds;
+        const elapsed = (this.time.now - this.run.startedAt) / 1000;
 
         endRun(this, true, elapsed);
     });
+
+    const buttonStyle = {
+        fontSize: '20px',
+        fontFamily: '"Press Start 2P"',
+        color: '#2c2c2c'
+    };
+
+    this.replayText = this.add.text(550, 380, 'CLICK TO PLAY AGAIN', buttonStyle)
+        .setOrigin(0.5)
+        .setVisible(false)
+        .setInteractive({ useHandCursor: true });
+
+    this.nextLevelText = this.add.text(550, 440, 'CLICK FOR NEXT LEVEL', buttonStyle)
+        .setOrigin(0.5)
+        .setVisible(false)
+        .setInteractive({ useHandCursor: true });
+
+    for (const button of [this.replayText, this.nextLevelText]) {
+        button.on('pointerover', () =>
+            button.setStyle({ color: '#e67e22' }).setScale(1.05)
+        );
+        button.on('pointerout', () =>
+            button.setStyle({ color: '#2c2c2c' }).setScale(1)
+        );
+    }
+
+    this.replayText.on('pointerdown', () => {
+        this.scene.restart()
+        this.sound.stopAll();
+        this.scene.restart();
+    });
+
+    this.nextLevelText.on('pointerdown', () => {
+        this.nextLevelText.setText('NEXT LEVEL');
+        this.sound.stopAll();
+        this.scene.restart();
+    });
+
+    const bestScore = Number(localStorage.getItem(BEST_SCORE_KEY) ?? 0);
+
+    this.startMenuBackground = this.add.rectangle(550, 330, 1100, 660, 0x000000, 0.8).setDepth(20);
+
+    this.startText = this.add.text(550, 210, 'MASTER BALL\nKNOWLEDGE', {
+        fontSize: '70px',
+        fontFamily: '"Press Start 2P"',
+        color: '#ffffff',
+        align: 'center',
+    }).setOrigin(0.5).setDepth(21);
+
+    this.personalBestText = this.add.text(550, 330, `PERSONAL BEST: ${bestScore}`, {
+        fontSize: '22px',
+        fontFamily: '"Press Start 2P"',
+        color: '#ffffff'
+    }).setOrigin(0.5).setDepth(21);
+
+    this.startButton = this.add.text(550, 440, 'START GAME', {
+        fontSize: '40px',
+        fontFamily: '"Press Start 2P"',
+        color: '#ffffff'
+    }).setOrigin(0.5).setDepth(21).setInteractive({ useHandCursor: true });
+
+    this.startButton.on('pointerover', () => {
+        this.startButton.setStyle({ color: '#e67e22' }).setScale(1.05);
+    });
+
+    this.startButton.on('pointerout', () => {
+        this.startButton.setStyle({ color: '#ffffff' }).setScale(1);
+    });
+
+    this.startButton.on('pointerdown', () => {
+        this.startMenuBackground.setVisible(false);
+        this.startText.setVisible(false);
+        this.startButton.setVisible(false);
+        this.personalBestText.setVisible(false);
+        this.physics.world.resume();
+        this.dragController.enabled = true;
+    });
+
+    this.physics.world.pause();
+}
+
+function playSfx(scene, key, config = {}) {
+    if (scene.currentSfx) {
+        scene.currentSfx.stop();
+        scene.currentSfx.destroy();
+    }
+
+    scene.currentSfx = scene.sound.add(key, config);
+    scene.currentSfx.play();
 }
 
 function update(time, delta) {
     this.dragController.update(delta);
     if (this.run.startedAt !== null && !this.run.finished) {
-        const elapsed =
-            (this.time.now - this.run.startedAt) / 1000 +
-            this.run.penaltySeconds;
-
+        const elapsed = (this.time.now - this.run.startedAt) / 1000;
         const remaining = 60 - elapsed;
         this.timerText.setText(`Time: ${Math.max(0, Math.ceil(remaining))}`);
 
@@ -346,9 +498,38 @@ function endRun(scene, won, elapsedSeconds) {
 
     if (won) {
         const points = score(elapsedSeconds);
-        scene.resultText.setText(`Level complete!\nTime: ${elapsedSeconds.toFixed(1)}s\nScore: ${points}`);
-        scene.sound.play('success', { volume: 0.9 });
+
+        scene.resultText.setText(`Level complete!\nTime: ${elapsedSeconds.toFixed(1)}s\nScore: ${points}`).setOrigin(0.5).setDepth(30);
+        playSfx(scene, 'success', { volume: 0.9 });
+        scene.nextLevelText.setVisible(true);
+
+        const previousBest = Number(localStorage.getItem(BEST_SCORE_KEY) ?? 0);
+        const bestScore = Math.max(previousBest, points);
+
+        localStorage.setItem(BEST_SCORE_KEY, String(bestScore));
+        scene.personalBestText.setText(`PERSONAL BEST: ${bestScore}`);
+
+        scene.tweens.add({
+            targets: scene.resultText,
+            scaleX: 1.1,
+            scaleY: 1.1,
+            duration: 500,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.easeInOut'
+        });
     } else {
         scene.resultText.setText('Game over!');
+        playSfx(scene, 'lost', { volume: 0.9 });
+        scene.replayText.setVisible(true);
+        scene.tweens.add({
+            targets: scene.resultText,
+            scaleX: 1.05,
+            scaleY: 1.05,
+            duration: 850,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.easeInOut'
+        });
     }
 }
